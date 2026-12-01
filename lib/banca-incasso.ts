@@ -114,7 +114,14 @@ export async function costruisciBoard(prisma: PrismaClient, anno: number) {
       .map((a) => ({ fatturaId: a.fatturaId!, importo: a.importo }));
     const altroLink = m.abbinamenti.find((a) => a.altroIngresso);
     const proposta = m.stato === "da_abbinare" ? suggerisciEntrata(m, ctx) : null;
+    // cliente riconosciuto: dal nome nel testo o dal numero di fattura citato
+    // (le proposte stanno in testa ai candidati)
     const top = proposta?.candidati[0];
+    const riconosciuto =
+      !!top &&
+      (top.motivi.includes("cliente") ||
+        top.motivi.includes("numero citato") ||
+        (top.motivi.includes("numero corto") && !!proposta?.proposti.includes(top.id)));
     return {
       id: m.id,
       data: m.dataContabile.toISOString(),
@@ -126,7 +133,7 @@ export async function costruisciBoard(prisma: PrismaClient, anno: number) {
       altro: altroLink?.altroIngresso
         ? { id: altroLink.altroIngresso.id, categoria: altroLink.altroIngresso.categoria, importo: altroLink.importo }
         : null,
-      hint: top && top.motivi.includes("cliente") ? top.cliente : null,
+      hint: riconosciuto ? top.cliente : null,
       proposta,
     };
   });

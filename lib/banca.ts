@@ -24,6 +24,7 @@ export * from "./banca-shared";
 
 type Db = PrismaClient | Prisma.TransactionClient;
 
+const r2 = (n: number) => Math.round(n * 100) / 100;
 export const centesimi = (n: number) => Math.round(Math.abs(n) * 100);
 export const pulisci = (v: unknown) =>
   String(v ?? "")
@@ -744,19 +745,97 @@ export async function caricaContestoEntrate(db: Db, anni: number[]): Promise<Con
   return { fatture };
 }
 
-// Numeri di fattura citati nel testo: "F202685", "Factura F20266",
-// "n. 202649 202671 202678" (senza F), "F2026-12". Normalizzati in maiuscolo
-// senza spazi né trattini.
+// ─── Riferimenti alla fattura nel testo del bonifico ─────────────────
+// Numeri citati per intero: "F202685", "Factura F20266", "n. 202649 202671"
+// (senza F), "F2026-105", "F 2026 105", "2026/105", "105/2026". Numeri
+// corti dopo una parola chiave ("fattura 105", "factura nº 105", "fra 95"):
+// si confrontano col solo progressivo della fattura. Mesi citati
+// ("septiembre26", "Julio 2026") per scegliere tra fatture uguali di mesi
+// diversi. Tutto normalizzato in maiuscolo senza spazi né trattini.
 export const normNumero = (n: string | null | undefined) =>
   String(n ?? "")
     .toUpperCase()
     .replace(/[\s\-_./]/g, "");
-export function estraiNumeriFattura(testo: string): string[] {
-  const out = new Set<string>();
-  for (const m of testo.matchAll(/\bF\s?[-_]?(\d{4,8})\b/gi)) out.add("F" + m[1]);
-  // numeri nudi a 6-7 cifre che iniziano con l'anno (2025xx, 2026xx…)
-  for (const m of testo.matchAll(/(?<![\dA-Z])(20\d{2}\d{2,4})(?![\d])/g)) out.add("F" + m[1]);
-  return Array.from(out);
+
+type Serie = "F" | "R" | "PF";
+const serieDiPrefisso = (p: string | undefined): Serie => (p === "R" ? "R" : p === "PF" ? "PF" : "F");
+export interface RiferimentiBonifico {
+  interi: { serie: Serie; cifre: string }[];
+  corti: number[];
+  mesi: { mese: number; anno: number | null }[];
+}
+const MESI_CITATI: Record<string, number> = {
+  enero: 1, gennaio: 1, ene: 1, gen: 1, febrero: 2, febbraio: 2, feb: 2, marzo: 3, mar: 3, abril: 4, aprile: 4, abr: 4, apr: 4,
+  mayo: 5, maggio: 5, may: 5, mag: 5, junio: 6, giugno: 6, jun: 6, giu: 6, julio: 7, luglio: 7, jul: 7, lug: 7, agosto: 8, ago: 8,
+  septiembre: 9, setiembre: 9, settembre: 9, sep: 9, sept: 9, set: 9, sett: 9, octubre: 10, ottobre: 10, oct: 10, ott: 10,
+  noviembre: 11, novembre: 11, nov: 11, diciembre: 12, dicembre: 12, dic: 12,
+};
+const MESI_INTERI = new Set(Object.keys(MESI_CITATI).filter((k) => k.length > 4));
+
+export function estraiRiferimenti(testo: string): RiferimentiBonifico {
+  const T = testo.toUpperCase().replace(/\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b/g, " "); // via le date
+  const interi = new Map<string, { serie: Serie; cifre: string }>();
+  const addIntero = (prefisso: string | undefined, cifre: string) => {
+    const serie = serieDiPrefisso(prefisso);
+    interi.set(`${serie}${cifre}`, { serie, cifre });
+  };
+  // prefisso + anno + progressivo, con o senza separatori: F202685, F 2026 105, F2026-105, PF-2026/12, R20262
+  for (const m of T.matchAll(/(?<![A-Z0-9])([A-Z]{1,3})\s*[-_./]?\s*(20\d{2})\s*[-_./]?\s*(\d{1,4})(?![\d])/g)) addIntero(m[1], m[2] + m[3]);
+  // prefisso F + cifre qualsiasi (formati senza anno): F000105
+  for (const m of T.matchAll(/(?<![A-Z0-9])F\s?[-_]?(\d{5,8})(?![\d])/g)) addIntero("F", m[1]);
+  // solo cifre che iniziano con l'anno: 202649; anno/progressivo: 2026/105, 105/2026
+  for (const m of T.matchAll(/(?<![\dA-Z])(20\d{2}\d{2,4})(?![\d])/g)) addIntero(undefined, m[1]);
+  for (const m of T.matchAll(/(?<![\dA-Z])(20\d{2})\s*\/\s*(\d{1,4})(?![\d])/g)) addIntero(undefined, m[1] + m[2]);
+  for (const m of T.matchAll(/(?<![\dA-Z])(\d{1,4})\s*\/\s*(20\d{2})(?![\d])/g)) addIntero(undefined, m[2] + m[1]);
+  // numero corto (1-3 cifre, anche "000105") dopo una parola chiave, in
+  // spagnolo, italiano o inglese: factura nº 105, fattura n. 105, fatt. 95,
+  // ft 105, F.T. 105, fra 105, F105, invoice 12; fino a tre numeri in fila
+  // ("fatture 105 e 106", "fatt. 105-106"). Non un importo ("fattura 105,50").
+  const corti = new Set<number>();
+  const NUM = String.raw`0*(\d{1,3})(?![\d.,]?\d)`;
+  const SEP = String.raw`\s*(?:,|;|E|Y|&|\+|-|/|AND)\s*`;
+  const reCorti = new RegExp(
+    String.raw`(?<![A-Z])(?:FACTURAS?|FATTUR[AE]|FATT|FACT|FRA|F\.?T\.?|INVOICES?|INV|NUMERO|NUM|NR|N[ºO°]?|F)\.?\s*(?:N[ºO°]?\.?|NR\.?|NUM\.?|NUMERO)?\s*${NUM}(?:${SEP}${NUM})?(?:${SEP}${NUM})?`,
+    "g",
+  );
+  for (const m of T.matchAll(reCorti)) {
+    for (const g of m.slice(1)) {
+      const n = g ? parseInt(g, 10) : 0;
+      if (n > 0) corti.add(n);
+    }
+  }
+  // mesi citati: nome intero sempre, abbreviazione solo con l'anno accanto
+  const mesi: { mese: number; anno: number | null }[] = [];
+  for (const m of norm(testo).matchAll(/\b([a-z]{3,10})\s*(20\d{2}|\d{2})?\b/g)) {
+    const mese = MESI_CITATI[m[1]];
+    if (!mese) continue;
+    const anno = m[2] ? (m[2].length === 2 ? 2000 + parseInt(m[2], 10) : parseInt(m[2], 10)) : null;
+    if (anno === null && !MESI_INTERI.has(m[1])) continue;
+    mesi.push({ mese, anno });
+  }
+  return { interi: Array.from(interi.values()), corti: Array.from(corti), mesi };
+}
+// Compatibilità: i numeri interi citati, nella vecchia forma "F202685"
+export const estraiNumeriFattura = (testo: string) => estraiRiferimenti(testo).interi.map((r) => `${r.serie}${r.cifre}`);
+
+// Come si può citare una fattura: serie (F / R / PF), cifre complete e
+// progressivo. "F2026105" dell'anno 2026 → cifre 2026105 (anche 26105), progressivo 105.
+export function chiaviFattura(numero: string | null | undefined, anno: number) {
+  const n = normNumero(numero);
+  const m = n.match(/^([A-Z]*)(\d+)$/);
+  if (!m) return null;
+  const serie = serieDiPrefisso(m[1]);
+  const cifre = new Set([m[2]]);
+  let prog: number | null = null;
+  const aaaa = String(anno);
+  const aa = aaaa.slice(2);
+  if (m[2].length > 4 && m[2].startsWith(aaaa)) prog = parseInt(m[2].slice(4), 10);
+  else if (m[2].length > 2 && m[2].startsWith(aa)) prog = parseInt(m[2].slice(2), 10);
+  if (prog !== null && Number.isFinite(prog)) {
+    cifre.add(`${aaaa}${prog}`);
+    cifre.add(`${aa}${prog}`);
+  } else prog = null;
+  return { serie, cifre, prog };
 }
 
 const PAROLE_VUOTE = new Set([
@@ -779,6 +858,17 @@ const REGOLE_ALTRO: { re: RegExp; categoria: CategoriaAltroIngresso | "escludi" 
   { re: /APORTACI[OÓ]N|APORTE .*SOCIO|AMPLIACI[OÓ]N CAPITAL/i, categoria: "apporto_socio" },
 ];
 
+// Importo "simile": commissioni bancarie trattenute sul bonifico estero (in
+// meno: 2 % dell'importo, almeno 3 €, al massimo 30 €) o arrotondamento (in
+// più: fino a 1 €).
+const importoSimile = (bonifico: number, fattura: number) => {
+  const diff = bonifico - fattura;
+  return diff < 0 ? -diff <= Math.min(30, Math.max(3, fattura * 0.02)) : diff <= 1;
+};
+const MOTIVI_IMPORTO_ESATTO = ["importo", "residuo"];
+const fmtEuro = (n: number) => `${n < 0 ? "−" : "+"}${Math.abs(n).toLocaleString("it-IT", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
+const etichetta = (c: FatturaCandidata) => `N. ${c.numero ?? c.id} (${c.cliente})`;
+
 export function suggerisciEntrata(m: MovimentoLike, ctx: ContestoEntrate): SuggerimentoEntrata {
   const testo = testoMovimento(m);
   const testoN = norm(testo);
@@ -797,20 +887,42 @@ export function suggerisciEntrata(m: MovimentoLike, ctx: ContestoEntrate): Sugge
     };
   }
 
-  const numeri = estraiNumeriFattura(testo);
+  const rif = estraiRiferimenti(testo);
   const candidati: FatturaCandidata[] = [];
+  // fatture aperte per cliente, per cercare la combinazione che somma il bonifico
+  const apertePerCliente = new Map<number, FatturaCandidata[]>();
+  const nuovoCandidato = (f: FatturaCtx, dovuto: number, incassato: number, residuo: number): FatturaCandidata => ({
+    id: f.id,
+    numero: f.numero,
+    cliente: f.cliente?.nome ?? "—",
+    clienteId: f.cliente?.id ?? null,
+    importo: dovuto,
+    incassato,
+    residuo,
+    pagato: f.pagato,
+    mese: f.mese,
+    anno: f.anno,
+    azienda: f.azienda,
+    punteggio: 0,
+    motivi: [],
+  });
   for (const f of ctx.fatture) {
     if (f.abbinamentiBancari.length) continue;
     const incassato = f.acconti.reduce((t, a) => t + a.importo, 0);
     // il cliente paga il lordo (imponibile + IGIC)
     const dovuto = lordo(f);
+    if (dovuto <= 0) continue; // rettificative negative, fatture a zero
     const residuo = f.pagato ? 0 : Math.max(0, dovuto - incassato);
-    const motivi: string[] = [];
+    const c = nuovoCandidato(f, dovuto, incassato, residuo);
+    const motivi = c.motivi;
     let p = 0;
-    const num = normNumero(f.numero);
-    if (num && numeri.includes(num)) {
+    const chiavi = chiaviFattura(f.numero, f.anno);
+    if (chiavi && rif.interi.some((r) => r.serie === chiavi.serie && chiavi.cifre.has(r.cifre))) {
       p += 100;
       motivi.push("numero citato");
+    } else if (chiavi && chiavi.prog !== null && chiavi.serie === "F" && rif.corti.includes(chiavi.prog) && (f.anno === anno || f.anno === anno - 1)) {
+      p += f.anno === anno ? 60 : 50;
+      motivi.push("numero corto");
     }
     const tok = tokenCliente(f.cliente?.nome ?? "");
     const presenti = tok.filter((t) => testoN.includes(t));
@@ -825,6 +937,22 @@ export function suggerisciEntrata(m: MovimentoLike, ctx: ContestoEntrate): Sugge
     } else if (residuo > 0 && centesimi(residuo) === cents) {
       p += 40;
       motivi.push("residuo");
+    } else if (centesimi(f.importo) === cents && centesimi(f.importo) !== centesimi(dovuto)) {
+      // pagato l'imponibile, dimenticando l'IGIC
+      p += 25;
+      motivi.push("importo senza IGIC");
+      c.differenza = r2(m.importo - dovuto);
+    } else {
+      const base = residuo > 0 ? residuo : dovuto;
+      if (importoSimile(m.importo, base)) {
+        p += 20;
+        motivi.push("importo simile");
+        c.differenza = r2(m.importo - base);
+      }
+    }
+    if (rif.mesi.some((x) => x.mese === f.mese && (x.anno === null || x.anno === f.anno))) {
+      p += 15;
+      motivi.push("mese citato");
     }
     // Fattura emessa dopo il bonifico: quasi mai è il suo incasso (es. 22/09
     // Jorbis 1.200 → F202687 di settembre, non F202694 del 01/10)
@@ -833,42 +961,108 @@ export function suggerisciEntrata(m: MovimentoLike, ctx: ContestoEntrate): Sugge
     if (!dopo && diffMesi >= 0 && diffMesi <= 2) {
       p += 10;
       motivi.push("mese");
-    } else if (dopo) p -= 40;
-    else if (diffMesi > 6) p -= 10;
+    } else if (dopo) {
+      p -= 40;
+      motivi.push("emessa dopo");
+    } else if (diffMesi > 6) p -= 10;
     if (f.pagato && !motivi.includes("numero citato")) p -= 10; // meglio le aperte
-    if (p <= 0) continue;
-    candidati.push({
-      id: f.id,
-      numero: f.numero,
-      cliente: f.cliente?.nome ?? "—",
-      clienteId: f.cliente?.id ?? null,
-      importo: dovuto,
-      incassato,
-      residuo,
-      pagato: f.pagato,
-      mese: f.mese,
-      anno: f.anno,
-      azienda: f.azienda,
-      punteggio: p,
-      motivi,
-    });
+    c.punteggio = p;
+    if (!dopo && residuo > 0 && c.clienteId !== null) {
+      const lista = apertePerCliente.get(c.clienteId) ?? [];
+      lista.push(c);
+      apertePerCliente.set(c.clienteId, lista);
+    }
+    if (p > 0) candidati.push(c);
   }
-  candidati.sort((a, b) => b.punteggio - a.punteggio || b.anno - a.anno || b.mese - a.mese);
+  const ordina = () => candidati.sort((a, b) => b.punteggio - a.punteggio || b.anno - a.anno || b.mese - a.mese);
+  ordina();
 
   // Proposta: le fatture citate per numero; altrimenti la migliore se è
   // convincente (cliente + importo); se un cliente ha più fatture che sommate
-  // fanno il bonifico, tutte quelle.
-  const citate = candidati.filter((c) => c.motivi.includes("numero citato"));
+  // fanno il bonifico, tutte quelle. Senza nome né numero: l'unica fattura
+  // aperta con lo stesso importo, poi la somma di fatture di un cliente,
+  // poi l'imponibile senza IGIC o un importo simile (da confermare).
+  let citate = candidati.filter((c) => c.motivi.includes("numero citato"));
+  if (!citate.length) {
+    // numero corto: se più fatture hanno lo stesso progressivo (anni diversi), la più recente
+    const corte = candidati.filter((c) => c.motivi.includes("numero corto"));
+    const perProg = new Map<number, FatturaCandidata>();
+    for (const c of corte) {
+      const prog = chiaviFattura(c.numero, c.anno)?.prog ?? -1;
+      const gia = perProg.get(prog);
+      if (!gia || c.anno > gia.anno || (c.anno === gia.anno && c.punteggio > gia.punteggio)) perProg.set(prog, c);
+    }
+    citate = Array.from(perProg.values());
+  }
   let proposti: FatturaCandidata[] = [];
+  let spiegazione = "";
+  const top = candidati[0];
   if (citate.length) proposti = citate;
-  else {
-    const top = candidati[0];
-    if (top && top.punteggio >= 75) proposti = [top];
-    else if (top && top.motivi.includes("cliente")) {
-      // combinazione di fatture dello stesso cliente che quadra l'importo
-      const stesse = candidati.filter((c) => c.clienteId === top.clienteId && c.motivi.includes("cliente")).slice(0, 6);
-      const combo = trovaCombinazione(stesse, cents);
-      if (combo.length > 1) proposti = combo;
+  else if (top && top.punteggio >= 75) proposti = [top];
+  else if (top && top.motivi.includes("cliente")) {
+    // combinazione di fatture dello stesso cliente che quadra l'importo
+    const stesse = candidati.filter((c) => c.clienteId === top.clienteId && c.motivi.includes("cliente")).slice(0, 6);
+    const combo = trovaCombinazione(stesse, cents);
+    if (combo.length > 1) proposti = combo;
+  }
+  if (!proposti.length && !(top && top.motivi.includes("cliente"))) {
+    // Nessun nome riconosciuto: si ragiona sull'importo, solo tra le fatture
+    // aperte emesse prima del bonifico e negli ultimi sei mesi (le più
+    // vecchie restano nell'elenco dei candidati). Sempre «da confermare».
+    const mesiPrima = (c: FatturaCandidata) => (anno - c.anno) * 12 + (mese - c.mese);
+    const aperta = (c: FatturaCandidata) => !c.pagato && c.residuo > 0 && !c.motivi.includes("emessa dopo") && mesiPrima(c) <= 6;
+    const stessoCliente = (lista: FatturaCandidata[]) => lista.every((c) => c.clienteId !== null && c.clienteId === lista[0].clienteId);
+    const numeroDi = (c: FatturaCandidata) => "N. " + (c.numero ?? c.id);
+    const esatte = candidati.filter((c) => aperta(c) && c.motivi.some((x) => MOTIVI_IMPORTO_ESATTO.includes(x)));
+    if (esatte.length === 1) {
+      proposti = esatte;
+      spiegazione = `Nessun nome riconosciuto: stesso importo della fattura ${etichetta(esatte[0])}, l'unica aperta con questa cifra. Da confermare`;
+    } else if (esatte.length > 1 && stessoCliente(esatte)) {
+      proposti = [esatte[0]];
+      spiegazione = `Stesso importo di ${esatte.length} fatture aperte di ${esatte[0].cliente}: proposta ${esatte[0].motivi.includes("mese citato") ? "quella del mese citato" : "la più recente prima del bonifico"} (${numeroDi(esatte[0])}). Da confermare`;
+    } else if (esatte.length > 1) {
+      const [a, b] = esatte;
+      if (a.punteggio - b.punteggio >= 15) {
+        proposti = [a];
+        spiegazione = `Stesso importo di più fatture aperte: ${etichetta(a)} è la più vicina per data${a.motivi.includes("mese citato") ? " e mese citato" : ""}. Da confermare`;
+      } else spiegazione = `Stesso importo di più fatture aperte (${esatte.slice(0, 3).map(etichetta).join(", ")}): scegli tu`;
+    } else {
+      // somma di 2-3 fatture aperte degli ultimi sei mesi di uno stesso cliente
+      const combos: FatturaCandidata[][] = [];
+      for (const lista of apertePerCliente.values()) {
+        const utili = lista
+          .filter(aperta)
+          .sort((x, y) => y.anno - x.anno || y.mese - x.mese)
+          .slice(0, 8);
+        if (utili.length < 2) continue;
+        const combo = trovaCombinazione(utili, cents);
+        if (combo.length > 1 && combo.length <= 3) combos.push(combo);
+      }
+      if (combos.length) {
+        for (const combo of combos)
+          for (const c of combo) {
+            c.punteggio += 30;
+            c.motivi.push("somma fatture");
+            if (!candidati.includes(c)) candidati.push(c);
+          }
+        ordina();
+        if (combos.length === 1) {
+          proposti = combos[0];
+          spiegazione = `La somma delle fatture ${combos[0].map(numeroDi).join(" + ")} di ${combos[0][0].cliente} fa esattamente il bonifico. Da confermare`;
+        } else spiegazione = `Il bonifico è la somma di più fatture di ${combos.map((k) => k[0].cliente).join(" o di ")}: scegli tu`;
+      } else {
+        const senzaIgic = candidati.filter((c) => aperta(c) && c.motivi.includes("importo senza IGIC"));
+        const simili = candidati.filter((c) => aperta(c) && c.motivi.includes("importo simile"));
+        if (senzaIgic.length === 1 || (senzaIgic.length > 1 && stessoCliente(senzaIgic))) {
+          proposti = [senzaIgic[0]];
+          spiegazione = `Importo pari all'imponibile della fattura ${etichetta(senzaIgic[0])}: pagata senza IGIC? Da confermare`;
+        } else if (!senzaIgic.length && (simili.length === 1 || (simili.length > 1 && stessoCliente(simili)))) {
+          proposti = [simili[0]];
+          spiegazione = `Importo simile alla fattura ${etichetta(simili[0])} (differenza ${fmtEuro(simili[0].differenza ?? 0)}): commissioni bancarie? Da confermare`;
+        } else if (senzaIgic.length + simili.length > 1) {
+          spiegazione = `Importo vicino a più fatture aperte (${[...senzaIgic, ...simili].slice(0, 3).map(etichetta).join(", ")}): scegli tu`;
+        }
+      }
     }
   }
   const somma = proposti.reduce((t, c) => t + (c.residuo > 0 ? c.residuo : c.importo), 0);
@@ -877,14 +1071,18 @@ export function suggerisciEntrata(m: MovimentoLike, ctx: ContestoEntrate): Sugge
   let motivo = "";
   if (!candidati.length) motivo = "Nessuna fattura compatibile: scegli dall'elenco o registra un altro ingresso";
   else if (certo) motivo = citate.length ? "Numero di fattura citato nel bonifico, importo che quadra" : "Cliente e importo che quadrano";
+  else if (spiegazione) motivo = spiegazione;
   else if (proposti.length) motivo = quadra ? "Proposta da confermare" : `Proposta da confermare: ${somma < m.importo ? "resta un residuo" : "il bonifico è minore"}`;
   else motivo = "Fatture possibili: scegli quella giusta";
-  return { candidati: candidati.slice(0, 8), proposti: proposti.map((c) => c.id), certo, altro: null, escludi: false, motivo };
+  // le proposte in testa all'elenco
+  const idProposti = new Set(proposti.map((c) => c.id));
+  const elenco = [...proposti, ...candidati.filter((c) => !idProposti.has(c.id))];
+  return { candidati: elenco.slice(0, 8), proposti: proposti.map((c) => c.id), certo, altro: null, escludi: false, motivo };
 }
 
-// Sottoinsieme di fatture (max 6) la cui somma dei residui è l'importo
+// Sottoinsieme di fatture (max 8) la cui somma dei residui è l'importo
 function trovaCombinazione(fatture: FatturaCandidata[], cents: number): FatturaCandidata[] {
-  const n = fatture.length;
+  const n = Math.min(fatture.length, 8);
   let best: FatturaCandidata[] = [];
   for (let mask = 1; mask < 1 << n; mask++) {
     let somma = 0;

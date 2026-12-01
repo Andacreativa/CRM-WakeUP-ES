@@ -185,7 +185,10 @@ export interface FatturaCandidata {
   anno: number;
   azienda: string;
   punteggio: number;
-  motivi: string[]; // "numero citato", "cliente", "importo", "mese"
+  // "numero citato", "numero corto", "cliente", "importo", "residuo",
+  // "importo senza IGIC", "importo simile", "somma fatture", "mese citato", "mese"
+  motivi: string[];
+  differenza?: number; // bonifico − fattura, quando l'importo è solo vicino
 }
 export type CategoriaAltroIngresso =
   | "cashback"

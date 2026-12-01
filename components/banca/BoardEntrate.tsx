@@ -50,6 +50,18 @@ const dt = (d: string | null) => (d ? new Date(d).toLocaleDateString("it-IT", { 
 const STATO_LABEL: Record<Stato, string> = { paid: "Incassata", parziale: "Acconto", open: "Aperta" };
 const STATO_PILL: Record<Stato, string> = { paid: "pill-ok", parziale: "pill-partial", open: "pill-wait" };
 const CATEGORIE_ALTRO = CATEGORIE_INGRESSO.filter((c) => c.value !== "ritenuta_commerciale");
+// perché il motore propone quella fattura (prima ragione utile, in breve)
+const MOTIVO_BREVE: Record<string, string> = {
+  "numero citato": "numero in causale",
+  "numero corto": "numero in causale",
+  importo: "stesso importo",
+  residuo: "stesso residuo",
+  "importo senza IGIC": "imponibile senza IGIC",
+  "importo simile": "importo simile",
+  "somma fatture": "somma di fatture",
+  "mese citato": "mese citato",
+};
+const MOTIVI_IMPORTO = new Set(["importo", "residuo", "importo senza IGIC", "importo simile", "somma fatture"]);
 
 // ── riconoscimento del cliente dal mittente (come Northstar) ──
 const STOP = new Set(["di", "de", "del", "della", "the", "and", "company", "italiana", "italia", "italy", "servizi", "service", "services", "group", "international", "centri", "centro", "associazione", "consorzio", "azienda", "fratelli", "nuova", "nuovo", "san", "santa", "dott", "sig", "responsabilita", "limitata", "sociedad", "ditta"]);
@@ -294,7 +306,28 @@ export default function BoardEntrate({ anno, onChange }: { anno: number; onChang
     if (p.escludi) return "escludi (giroconto)";
     if (p.altro) return `altro ingresso · ${CATEGORIE_ALTRO.find((c) => c.value === p.altro)?.label.toLowerCase() ?? p.altro}`;
     if (!p.proposti.length) return null;
-    return p.proposti.map((id) => "N. " + (p.candidati.find((c) => c.id === id)?.numero ?? id)).join(" + ");
+    const numeri = p.proposti.map((id) => "N. " + (p.candidati.find((c) => c.id === id)?.numero ?? id)).join(" + ");
+    const primo = p.candidati.find((c) => c.id === p.proposti[0]);
+    // senza cliente riconosciuto nel mittente, il nome lo dice la proposta
+    return d.hint || !primo ? numeri : `${numeri} · ${primo.cliente}`;
+  };
+  const motivoBreve = (d: Doc) => {
+    const p = d.proposta;
+    const c = p?.proposti.length ? p.candidati.find((x) => x.id === p.proposti[0]) : undefined;
+    const m = c?.motivi.find((x) => MOTIVO_BREVE[x]);
+    if (!c || !m) return "";
+    if (m === "importo simile" && c.differenza !== undefined) return `importo simile (${c.differenza > 0 ? "+" : "−"}${fmt(Math.abs(c.differenza))})`;
+    return MOTIVO_BREVE[m];
+  };
+  // nessuna proposta, ma fatture aperte con una cifra compatibile: si elencano
+  const possibili = (d: Doc) => {
+    const p = d.proposta;
+    if (!p || p.proposti.length || p.escludi || p.altro) return "";
+    return p.candidati
+      .filter((c) => !c.pagato && c.motivi.some((m) => MOTIVI_IMPORTO.has(m)))
+      .slice(0, 3)
+      .map((c) => `N. ${c.numero ?? c.id} (${c.cliente})`)
+      .join(", ");
   };
 
   // ── render ──
@@ -355,12 +388,23 @@ export default function BoardEntrate({ anno, onChange }: { anno: number; onChang
             <button type="button" onClick={() => abbinaProposta(d)} className="recon-proposta" title={d.proposta.motivo}>
               <Check className="w-3 h-3" /> {prop}
             </button>
-          ) : prop ? (
-            <span className="text-[10.5px] text-gray-400 truncate" title={d.proposta?.motivo}>
-              forse {prop}
-            </span>
           ) : null}
         </div>
+        {/* proposta da confermare o fatture possibili: su una riga propria, per leggerla intera */}
+        {!occupato && !(prop && d.proposta?.certo) && (prop || possibili(d)) && (
+          <div className="text-[10.5px] text-gray-500 mt-1 leading-snug" title={d.proposta?.motivo}>
+            {prop ? (
+              <>
+                <span className="font-semibold text-warn">forse</span> {prop}
+                {motivoBreve(d) ? ` · ${motivoBreve(d)}` : ""}
+              </>
+            ) : (
+              <>
+                <span className="font-semibold">possibili:</span> {possibili(d)}
+              </>
+            )}
+          </div>
+        )}
       </div>
     );
   };
