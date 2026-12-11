@@ -39,6 +39,7 @@ import { PageSizeSelect, PageNav } from "@/components/Pagination";
 import ImportFattureModal from "@/components/ImportFattureModal";
 import FatturaFormModal from "@/components/fatture/FatturaFormModal";
 import CopiaCortesiaModal from "@/components/fatture/CopiaCortesiaModal";
+import InviaFatturaModal from "@/components/fatture/InviaFatturaModal";
 import ProformaFormModal from "@/components/fatture/ProformaFormModal";
 import ProformaLista from "@/components/fatture/ProformaLista";
 import type { Proforma } from "@/lib/proforma";
@@ -57,7 +58,7 @@ import {
   gestitaVf,
   sostituita,
 } from "@/lib/fatture";
-import { type LinguaCortesia, scaricaFatturaPDF, inviaFatturaMail } from "@/lib/fattura-pdf";
+import { type LinguaCortesia, copiaProposta, scaricaFatturaPDF, inviaFatturaMail } from "@/lib/fattura-pdf";
 import { NOME_LINGUA } from "@/lib/traduci";
 
 interface Cliente {
@@ -173,6 +174,8 @@ export default function FatturePage() {
   // Lingua del PDF (Impostazioni): le copie di cortesia sono nelle altre
   const [linguaOriginale, setLinguaOriginale] = useState<string>("es");
   const [cortesia, setCortesia] = useState<{ id: number; lingua: LinguaCortesia } | null>(null);
+  // Invio con la copia di cortesia (clienti fuori dalla Spagna)
+  const [invioId, setInvioId] = useState<number | null>(null);
 
   useEffect(() => {
     fetch("/api/impostazioni/fatture")
@@ -333,6 +336,11 @@ export default function FatturePage() {
     load();
   };
   const inviaMail = async (f: Fattura) => {
+    // Fuori dalla Spagna: finestra con la copia di cortesia da allegare
+    if (f.stato !== "bozza" && copiaProposta(f.cliente?.paese)) {
+      setInvioId(f.id);
+      return;
+    }
     try {
       const dataInvio = await inviaFatturaMail(f.id);
       if (dataInvio) patchRiga(f.id, { inviata: true, dataInvio });
@@ -1112,6 +1120,17 @@ export default function FatturePage() {
           onSaved={(p) => {
             setShowProforma(false);
             router.push(`/finance/fatture/proforma/${p.id}`);
+          }}
+        />
+      )}
+
+      {invioId !== null && (
+        <InviaFatturaModal
+          fatturaId={invioId}
+          onClose={() => setInvioId(null)}
+          onSent={(dataInvio) => {
+            patchRiga(invioId, { inviata: true, dataInvio });
+            setInvioId(null);
           }}
         />
       )}

@@ -747,13 +747,16 @@ export async function creaFatturaPDF(
 const esc = (s: string) =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
-export type Riepilogo = { importo: string[]; scadenza: string[] | null; bonifico: string[][] };
+// nota: riga in fondo al riquadro (es. «in allegato anche la copia di cortesia»)
+export type Riepilogo = { importo: string[]; scadenza: string[] | null; bonifico: string[][]; nota?: string };
 
 function riepilogoTesto(r: Riepilogo) {
-  return [r.importo, r.scadenza, ...r.bonifico]
-    .filter((x): x is string[] => !!x)
-    .map(([etichetta, valore]) => `${etichetta}: ${valore}`)
-    .join("\n");
+  return (
+    [r.importo, r.scadenza, ...r.bonifico]
+      .filter((x): x is string[] => !!x)
+      .map(([etichetta, valore]) => `${etichetta}: ${valore}`)
+      .join("\n") + (r.nota ? `\n\n${r.nota}` : "")
+  );
 }
 
 function riepilogoHtml(r: Riepilogo, colore: string) {
@@ -783,6 +786,9 @@ function riepilogoHtml(r: Riepilogo, colore: string) {
     (bonifico
       ? `<tr><td style="padding:14px 24px 16px;border-top:1px solid #e5e7eb">${bonifico}</td></tr>`
       : "") +
+    (r.nota
+      ? `<tr><td style="padding:12px 24px 16px;border-top:1px solid #e5e7eb;font-size:13px;line-height:20px;color:#4b5563">${esc(r.nota)}</td></tr>`
+      : "") +
     `</table>`
   );
 }
@@ -798,6 +804,16 @@ const paragrafiHtml = (testo: string) =>
 export function corpoMessaggio(testo: string, v: Record<string, string>, riepilogo: Riepilogo, cfg: ImpostazioniFatture) {
   const colore = /^#[0-9a-f]{3,8}$/i.test(cfg.colore) ? cfg.colore : IMPOSTAZIONI_FATTURE_DEFAULT.colore;
   const parti = compilaTesto(testo, { ...v, riepilogo: "{riepilogo}" }).split("{riepilogo}");
+  // Testo senza {riepilogo}: la nota non si perde, va in fondo
+  if (parti.length === 1 && riepilogo.nota) {
+    return {
+      testo: `${parti[0].trimEnd()}\n\n${riepilogo.nota}`,
+      html:
+        `<div style="max-width:560px;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:24px;color:#1f2937">` +
+        paragrafiHtml(`${parti[0]}\n\n${riepilogo.nota}`) +
+        `</div>`,
+    };
+  }
   return {
     testo: parti.join(riepilogoTesto(riepilogo)),
     html:
@@ -807,17 +823,40 @@ export function corpoMessaggio(testo: string, v: Record<string, string>, riepilo
   };
 }
 
+// Lingua delle email: spagnolo ai clienti spagnoli, italiano agli altri;
+// inglese quando parte la copia di cortesia in inglese
+export type LinguaMail = "it" | "es" | "en";
+const MAIL_L: Record<
+  LinguaMail,
+  { importo: string; scadenza: string; beneficiario: string; causale: string; documento: string; locale: string }
+> = {
+  it: { importo: "Importo", scadenza: "Scadenza", beneficiario: "Beneficiario", causale: "Causale", documento: "Fattura", locale: "it-IT" },
+  es: { importo: "Importe", scadenza: "Vencimiento", beneficiario: "Beneficiario", causale: "Concepto", documento: "Factura", locale: "es-ES" },
+  en: { importo: "Amount", scadenza: "Due date", beneficiario: "Beneficiary", causale: "Reference", documento: "Invoice", locale: "en-GB" },
+};
+const NOTA_COPIA: Record<LinguaMail, (copia: LinguaCortesia) => string> = {
+  it: (c) =>
+    `In allegato trova anche una copia di cortesia in ${c === "en" ? "inglese" : "italiano"}: fa fede la fattura originale in spagnolo.`,
+  es: (c) =>
+    `Se adjunta también una copia de cortesía en ${c === "en" ? "inglés" : "italiano"}: prevalece la factura original en español.`,
+  en: (c) =>
+    `A courtesy copy in ${c === "en" ? "English" : "Italian"} is also attached: the original invoice in Spanish is the valid one.`,
+};
+
+// es: true/false come prima (spagnolo/italiano), oppure la lingua
 export const datiBonifico = (
   cfg: ImpostazioniFatture,
   numero: string,
-  es: boolean,
-  documento = es ? "Factura" : "Fattura",
-) =>
-  [
+  lingua: boolean | LinguaMail,
+  documento?: string,
+) => {
+  const l = MAIL_L[lingua === true ? "es" : lingua === false ? "it" : lingua];
+  return [
     ["IBAN", cfg.iban.replace(/\s+/g, "").replace(/(.{4})(?=.)/g, "$1 ")],
-    ["Beneficiario", cfg.ragioneSociale],
-    [es ? "Concepto" : "Causale", numero && `${documento} ${numero}`],
+    [l.beneficiario, cfg.ragioneSociale],
+    [l.causale, numero && `${documento ?? l.documento} ${numero}`],
   ].filter(([, valore]) => valore);
+};
 
 export function messaggioFattura(
   f: {
@@ -829,10 +868,15 @@ export function messaggioFattura(
     cliente: { nome: string; paese: string; email?: string | null } | null;
   },
   cfg: ImpostazioniFatture,
+  // lingua: quella dell'email se non si segue il paese; copia: lingua della
+  // copia di cortesia allegata (aggiunge la nota nel riquadro)
+  opts: { lingua?: LinguaMail; copia?: LinguaCortesia | null } = {},
 ): { a: string; oggetto: string; testo: string; html: string } | null {
   if (!f.cliente?.email) return null;
-  const es = (f.cliente.paese ?? "").toLowerCase() === "spagna";
-  const loc = es ? "es-ES" : "it-IT";
+  const lingua: LinguaMail =
+    opts.lingua ?? ((f.cliente.paese ?? "").toLowerCase() === "spagna" ? "es" : "it");
+  const L = MAIL_L[lingua];
+  const loc = L.locale;
   const v = {
     cliente: f.cliente.nome,
     numero: f.numero ?? "",
@@ -842,8 +886,8 @@ export function messaggioFattura(
     iban: cfg.iban,
     azienda: cfg.ragioneSociale,
   };
-  let oggetto = es ? cfg.invioOggettoEs : cfg.invioOggettoIt;
-  let testo = es ? cfg.invioTestoEs : cfg.invioTestoIt;
+  let oggetto = { it: cfg.invioOggettoIt, es: cfg.invioOggettoEs, en: cfg.invioOggettoEn }[lingua];
+  let testo = { it: cfg.invioTestoIt, es: cfg.invioTestoEs, en: cfg.invioTestoEn }[lingua];
   if (!f.scadenza) {
     oggetto = togliInciso(oggetto, "{scadenza}");
     testo = togliInciso(testo, "{scadenza}");
@@ -855,9 +899,10 @@ export function messaggioFattura(
       testo,
       v,
       {
-        importo: [es ? "Importe" : "Importo", v.importo],
-        scadenza: v.scadenza ? [es ? "Vencimiento" : "Scadenza", v.scadenza] : null,
-        bonifico: datiBonifico(cfg, v.numero, es),
+        importo: [L.importo, v.importo],
+        scadenza: v.scadenza ? [L.scadenza, v.scadenza] : null,
+        bonifico: datiBonifico(cfg, v.numero, lingua),
+        nota: opts.copia ? NOTA_COPIA[lingua](opts.copia) : undefined,
       },
       cfg,
     ),
@@ -991,52 +1036,82 @@ export async function scaricaFatturaPDF(id: number) {
   await exportFatturaPDF(f, cfg);
 }
 
-// Manda la fattura al cliente e la segna come inviata; restituisce la data
-// d'invio (null se non parte). Con la casella aziendale collegata l'email
-// parte da lì con il PDF allegato; altrimenti si scarica il PDF e si apre
-// Gmail nel browser con il messaggio pronto.
-export async function inviaFatturaMail(id: number): Promise<string | null> {
-  const [[f, cfg], posta] = await Promise.all([
-    caricaFatturaECfg(id),
-    fetch("/api/mail")
-      .then((r) => (r.ok ? r.json() : null))
-      .catch(() => null) as Promise<{ configurata: boolean; mittente: string | null } | null>,
-  ]);
-  const msg = messaggioFattura(f, cfg);
-  if (!msg) return null;
+// Stato della casella aziendale (Impostazioni › Posta): se è collegata
+// l'email parte da lì, altrimenti si scaricano i PDF e si apre Gmail
+export async function statoPosta(): Promise<{ configurata: boolean; mittente: string | null } | null> {
+  return fetch("/api/mail")
+    .then((r) => (r.ok ? r.json() : null))
+    .catch(() => null);
+}
 
-  if (posta?.configurata) {
-    if (
-      !confirm(
-        `Inviare la fattura ${f.numero ?? ""} a ${msg.a}?\n\nParte da ${posta.mittente} con il PDF allegato.`,
-      )
-    )
-      return null;
-    const doc = await creaFatturaPDF(f, cfg);
-    const pdf = doc.output("datauristring").split("base64,")[1] ?? "";
-    const res = await fetch(`/api/fatture/${id}/email`, {
+export type CopiaDaInviare = { lingua: LinguaCortesia; testi: TestiCortesia };
+
+// Manda la fattura al cliente e la segna come inviata; restituisce la data
+// d'invio. Con «copia» allega anche la copia di cortesia e l'email parte
+// nella lingua della copia. Nessuna conferma qui: la chiede chi chiama.
+export async function spedisciFattura(
+  f: FatturaDettaglio,
+  cfg: ImpostazioniFatture,
+  copia: CopiaDaInviare | null,
+  postaConfigurata: boolean,
+): Promise<string> {
+  const msg = messaggioFattura(f, cfg, copia ? { lingua: copia.lingua, copia: copia.lingua } : {});
+  if (!msg) throw new Error("Il cliente non ha un indirizzo email");
+  const originale = await creaFatturaPDF(f, cfg);
+  let docCopia: Awaited<ReturnType<typeof creaFatturaPDF>> | null = null;
+  if (copia) {
+    const [fc, cfgc] = copiaCortesia(f, cfg, copia.lingua, copia.testi);
+    docCopia = await creaFatturaPDF(fc, cfgc, { cortesia: true });
+  }
+
+  if (postaConfigurata) {
+    const b64 = (d: typeof originale) => d.output("datauristring").split("base64,")[1] ?? "";
+    const res = await fetch(`/api/fatture/${f.id}/email`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ pdf, filename: nomeFilePDF(f, cfg) }),
+      body: JSON.stringify({
+        pdf: b64(originale),
+        filename: nomeFilePDF(f, cfg),
+        copia:
+          copia && docCopia
+            ? { pdf: b64(docCopia), filename: nomeFileCortesia(f, copia.lingua), lingua: copia.lingua }
+            : undefined,
+      }),
     });
     const j = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(j.error ?? "Invio non riuscito");
     return String(j.dataInvio);
   }
 
-  if (
-    !confirm(
-      `Inviare la fattura ${f.numero ?? ""} a ${msg.a}?\n\nSi scarica il PDF da allegare e si apre Gmail con il messaggio pronto.`,
-    )
-  )
-    return null;
-  await exportFatturaPDF(f, cfg);
+  originale.save(nomeFilePDF(f, cfg));
+  if (copia && docCopia) docCopia.save(nomeFileCortesia(f, copia.lingua));
   window.open(linkGmail(msg.a, msg.oggetto, msg.testo), "_blank");
   const dataInvio = new Date().toISOString();
-  await fetch(`/api/fatture/${id}`, {
+  await fetch(`/api/fatture/${f.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ inviata: true, dataInvio }),
   });
   return dataInvio;
 }
+
+// Invio semplice, con la conferma (clienti spagnoli: niente copia di
+// cortesia). Restituisce la data d'invio, null se non parte.
+export async function inviaFatturaMail(id: number): Promise<string | null> {
+  const [[f, cfg], posta] = await Promise.all([caricaFatturaECfg(id), statoPosta()]);
+  const msg = messaggioFattura(f, cfg);
+  if (!msg) return null;
+  const domanda = posta?.configurata
+    ? `Inviare la fattura ${f.numero ?? ""} a ${msg.a}?\n\nParte da ${posta.mittente} con il PDF allegato.`
+    : `Inviare la fattura ${f.numero ?? ""} a ${msg.a}?\n\nSi scarica il PDF da allegare e si apre Gmail con il messaggio pronto.`;
+  if (!confirm(domanda)) return null;
+  return spedisciFattura(f, cfg, null, !!posta?.configurata);
+}
+
+// Copia di cortesia proposta per l'email: nessuna ai clienti spagnoli,
+// italiano per l'Italia (e se il paese manca), inglese per gli altri
+export const copiaProposta = (paese: string | null | undefined): LinguaCortesia | null => {
+  const p = (paese ?? "").trim().toLowerCase();
+  if (p === "spagna") return null;
+  return !p || p === "italia" ? "it" : "en";
+};

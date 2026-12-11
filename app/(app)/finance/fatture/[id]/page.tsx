@@ -45,6 +45,7 @@ import {
 import type { ImpostazioniFatture } from "@/lib/impostazioni";
 import {
   type LinguaCortesia,
+  copiaProposta,
   exportFatturaPDF,
   inviaFatturaMail,
   linguaPdf,
@@ -54,6 +55,7 @@ import {
 import { NOME_LINGUA } from "@/lib/traduci";
 import FatturaFormModal from "@/components/fatture/FatturaFormModal";
 import CopiaCortesiaModal from "@/components/fatture/CopiaCortesiaModal";
+import InviaFatturaModal from "@/components/fatture/InviaFatturaModal";
 import RowMenu from "@/components/RowMenu";
 import StatoVf from "@/components/fatture/StatoVf";
 import Spunta from "@/components/Spunta";
@@ -76,6 +78,8 @@ export default function FatturaPage() {
   const [form, setForm] = useState<"modifica" | "duplica" | null>(null);
   // Copia di cortesia aperta (lingua), solo per le fatture emesse
   const [cortesia, setCortesia] = useState<LinguaCortesia | null>(null);
+  // Invio con la copia di cortesia (clienti fuori dalla Spagna)
+  const [invio, setInvio] = useState(false);
   const [rettifica, setRettifica] = useState(false);
   const [busy, setBusy] = useState(false);
   // Invio all'AEAT: quanti registri aspettano, fra quanto si può riprovare
@@ -289,6 +293,11 @@ export default function FatturaPage() {
     }
   };
   const inviaMail = async () => {
+    // Fuori dalla Spagna: finestra con la copia di cortesia da allegare
+    if (copiaProposta(f.cliente?.paese)) {
+      setInvio(true);
+      return;
+    }
     try {
       if (await inviaFatturaMail(f.id)) load();
     } catch (e) {
@@ -854,6 +863,17 @@ export default function FatturaPage() {
 
       {cortesia && (
         <CopiaCortesiaModal fatturaId={f.id} lingua={cortesia} onClose={() => setCortesia(null)} />
+      )}
+
+      {invio && (
+        <InviaFatturaModal
+          fatturaId={f.id}
+          onClose={() => setInvio(false)}
+          onSent={() => {
+            setInvio(false);
+            load();
+          }}
+        />
       )}
 
       {form && (

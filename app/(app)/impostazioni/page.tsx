@@ -485,9 +485,9 @@ export default function ImpostazioniPage() {
 
       <Sezione
         titolo="Email di invio fattura"
-        sotto="Testi usati dal bottone Invia email nella fattura (il PDF va in allegato). Spagnolo per i clienti spagnoli, italiano per gli altri. Segnaposto: {cliente} {numero} {data} {importo} {scadenza} {iban} {azienda}. {riepilogo} è il riquadro con importo, scadenza e dati del bonifico. Se la fattura non ha scadenza, l'inciso fra virgole con {scadenza} viene tolto."
+        sotto="Testi usati dal bottone Invia email nella fattura (il PDF va in allegato). Spagnolo per i clienti spagnoli, italiano per gli altri; se alleghi la copia di cortesia in inglese, parte il testo in inglese. Segnaposto: {cliente} {numero} {data} {importo} {scadenza} {iban} {azienda}. {riepilogo} è il riquadro con importo, scadenza e dati del bonifico. Se la fattura non ha scadenza, l'inciso fra virgole con {scadenza} viene tolto."
       >
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           <div className="space-y-3">
             <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Italiano</p>
             <Testo cfg={cfg} set={set} k="invioOggettoIt" label="Oggetto" />
@@ -508,6 +508,18 @@ export default function ImpostazioniPage() {
               <textarea
                 value={cfg.invioTestoEs}
                 onChange={(e) => set("invioTestoEs", e.target.value)}
+                className={cn(inputCls, "min-h-[280px] font-mono text-xs")}
+              />
+            </div>
+          </div>
+          <div className="space-y-3">
+            <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">English</p>
+            <Testo cfg={cfg} set={set} k="invioOggettoEn" label="Subject" />
+            <div>
+              <label className={labelCls}>Text</label>
+              <textarea
+                value={cfg.invioTestoEn}
+                onChange={(e) => set("invioTestoEn", e.target.value)}
                 className={cn(inputCls, "min-h-[280px] font-mono text-xs")}
               />
             </div>

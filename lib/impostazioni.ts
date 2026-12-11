@@ -73,6 +73,9 @@ export interface ImpostazioniFatture {
   invioTestoIt: string;
   invioOggettoEs: string;
   invioTestoEs: string;
+  // Inglese: quando con la fattura parte la copia di cortesia in inglese
+  invioOggettoEn: string;
+  invioTestoEn: string;
   // Email di invio della proforma (bottone «Invia email» nella proforma)
   proformaOggettoIt: string;
   proformaTestoIt: string;
@@ -140,6 +143,9 @@ export const IMPOSTAZIONI_FATTURE_DEFAULT: ImpostazioniFatture = {
   invioOggettoEs: "Factura {numero} — Anda Agencia de Publicidad SL",
   invioTestoEs:
     "Estimado/a {cliente}:\n\nle enviamos adjunta la factura {numero} del {data}.\n\n{riepilogo}\n\nPuede realizar el pago mediante transferencia bancaria, indicando el número de factura en el concepto.\n\nPara cualquier aclaración, puede responder directamente a este correo.\n\nUn cordial saludo,\n\nAdministración\nAnda Agencia de Publicidad SL",
+  invioOggettoEn: "Invoice {numero} — Anda Agencia de Publicidad SL",
+  invioTestoEn:
+    "Dear {cliente},\n\nplease find attached invoice {numero} dated {data}.\n\n{riepilogo}\n\nPayment can be made by bank transfer, quoting the invoice number as the payment reference.\n\nIf you have any questions, simply reply to this email.\n\nKind regards,\n\nAccounts Department\nAnda Agencia de Publicidad SL",
   proformaOggettoIt: "Proforma {numero} — Anda Agencia de Publicidad SL",
   proformaTestoIt:
     "Gentile {cliente},\n\nle inviamo in allegato la fattura proforma {numero} del {data}.\n\n{riepilogo}\n\nLa proforma non è una fattura: la fattura le sarà inviata a parte. Può effettuare il pagamento con bonifico bancario, indicando il numero della proforma nella causale.\n\nPer qualsiasi chiarimento può rispondere direttamente a questa email.\n\nUn cordiale saluto,\n\nAmministrazione\nAnda Agencia de Publicidad SL",
