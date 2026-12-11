@@ -59,6 +59,8 @@ const T = {
     dataProforma: "Data",
     validita: "Valida fino al",
     dicituraProforma: "Documento senza valore fiscale: non sostituisce la fattura.",
+    cortesia: "COPIA DI CORTESIA",
+    dicituraCortesia: "Copia di cortesia senza valore fiscale: fa fede la fattura originale in spagnolo.",
     locale: "it-IT",
   },
   es: {
@@ -88,6 +90,8 @@ const T = {
     dataProforma: "Fecha",
     validita: "Válida hasta",
     dicituraProforma: "Documento sin validez fiscal: no sustituye a la factura.",
+    cortesia: "COPIA DE CORTESÍA",
+    dicituraCortesia: "Copia de cortesía sin validez fiscal: prevalece la factura original en español.",
     locale: "es-ES",
   },
   en: {
@@ -117,6 +121,8 @@ const T = {
     dataProforma: "Date",
     validita: "Valid until",
     dicituraProforma: "Not a tax document: it does not replace the invoice.",
+    cortesia: "COURTESY COPY",
+    dicituraCortesia: "Courtesy copy with no tax value: the original invoice in Spanish is the valid one.",
     locale: "en-GB",
   },
 };
@@ -331,8 +337,10 @@ export async function creaFatturaPDF(
   f: DatiPdf,
   cfg: ImpostazioniFatture,
   // proforma: stesso foglio, con titolo suo, «valida fino al» al posto della
-  // scadenza e la dicitura che non è una fattura
-  opts: { logo?: LogoPdf | null; logoBianco?: LogoPdf | null; proforma?: boolean } = {},
+  // scadenza e la dicitura che non è una fattura. cortesia: copia tradotta di
+  // una fattura emessa (vedi copiaCortesia), con il segno e la dicitura che
+  // fa fede l'originale; il QR resta, così il cliente la verifica all'AEAT.
+  opts: { logo?: LogoPdf | null; logoBianco?: LogoPdf | null; proforma?: boolean; cortesia?: boolean } = {},
 ) {
   const lingua = linguaPdf(cfg);
   const L = T[lingua];
@@ -354,6 +362,7 @@ export async function creaFatturaPDF(
     d ? new Date(d).toLocaleDateString(L.locale, { day: "2-digit", month: "2-digit", year: "numeric" }) : "—";
   const bozza = f.stato === "bozza";
   const proforma = !!opts.proforma;
+  const cortesia = !!opts.cortesia && !bozza && !proforma;
   const c = f.cliente;
 
   const logo =
@@ -392,6 +401,7 @@ export async function creaFatturaPDF(
     ];
     if (f.scadenza) dati.push([proforma ? L.validita : L.scadenza, data(f.scadenza)]);
     const note = [
+      cortesia ? L.dicituraCortesia : "",
       proforma ? L.dicituraProforma : "",
       rettS && f.rettificaDi?.numero
         ? compilaTesto(f.tipoRettifica === "S" ? L.sostituisce : L.rettifica, {
@@ -427,7 +437,7 @@ export async function creaFatturaPDF(
       etQr: L.qr,
       prova: f.vfQr?.includes("prewww") ? L.prova : null,
       titolo: proforma ? L.proforma : rettS ? L.rettificativa : L.titolo,
-      bozza: bozza ? L.bozza : null,
+      bozza: bozza ? L.bozza : cortesia ? L.cortesia : null,
       etEmittente: L.emittente,
       etCliente: L.cliente,
       azienda: {
@@ -543,6 +553,11 @@ export async function creaFatturaPDF(
     doc.setTextColor(...ACCENT);
     doc.text(L.bozza, W - MR, yT, { align: "right" });
   }
+  if (cortesia) {
+    doc.setFontSize(9);
+    doc.setTextColor(...ACCENT);
+    doc.text(L.cortesia, W - MR, yT - 7, { align: "right" });
+  }
 
   doc.setFontSize(10.5);
   doc.setTextColor(...DARK);
@@ -578,11 +593,14 @@ export async function creaFatturaPDF(
   rigaDato(proforma ? L.numeroProforma : L.numero, f.numero ?? "—", true);
   rigaDato(proforma ? L.dataProforma : L.data, data(f.data));
   if (f.scadenza) rigaDato(proforma ? L.validita : L.scadenza, data(f.scadenza));
-  if (proforma) {
+  if (proforma || cortesia) {
     doc.setFont("helvetica", "italic");
     doc.setFontSize(8.5);
     doc.setTextColor(...GRAY);
-    const righe = doc.splitTextToSize(L.dicituraProforma, W - MR - xD) as string[];
+    const righe = doc.splitTextToSize(
+      proforma ? L.dicituraProforma : L.dicituraCortesia,
+      W - MR - xD,
+    ) as string[];
     doc.text(righe, xD, yd - 1);
     yd += righe.length * 3.6 + 2;
   }
@@ -883,8 +901,81 @@ export function messaggioSollecito(
   };
 }
 
+// ── Copie di cortesia ────────────────────────────────────────────────────
+// La fattura emessa è in spagnolo e fa fede quella. Per il cliente se ne
+// scarica una copia in italiano o in inglese: le scritte fisse arrivano da T,
+// i testi nostri (righe, descrizione dell'operazione, dicitura di esenzione,
+// note di pagamento, piè di pagina) si traducono e si rivedono nel modale.
+export type LinguaCortesia = "it" | "en";
+
+export interface TestiCortesia {
+  righe: string[];
+  descrizione: string;
+  esenzione: string;
+  note: string;
+  piePagina: string;
+}
+
+// I testi come stanno sull'originale (nella lingua del PDF)
+export function testiCortesia(f: FatturaDettaglio, cfg: ImpostazioniFatture): TestiCortesia {
+  const zero = !(f.iva > 0);
+  return {
+    righe: vociFattura(f, linguaPdf(cfg)).map((v) => v.descrizione),
+    descrizione: (f.descrizione || cfg.vfDescrizioneDefault || "").trim(),
+    esenzione: zero && !nonSoggetta(f.causaIgic) ? cfg.testoEsenzione.trim() : "",
+    note: cfg.noteDefault.trim(),
+    piePagina: cfg.piePagina.trim(),
+  };
+}
+
+// La fattura e le impostazioni con cui si disegna la copia: stessi numeri,
+// lingua e testi della copia. Le righe restano quelle dell'originale.
+export function copiaCortesia(
+  f: FatturaDettaglio,
+  cfg: ImpostazioniFatture,
+  lingua: LinguaCortesia,
+  t: TestiCortesia,
+): [FatturaDettaglio, ImpostazioniFatture] {
+  const voci = vociFattura(f, linguaPdf(cfg)).map((v, i) => ({
+    descrizione: t.righe[i]?.trim() || v.descrizione,
+    quantita: v.quantita,
+    prezzo: v.prezzo,
+  }));
+  return [
+    { ...f, descrizione: t.descrizione.trim(), voci: JSON.stringify(voci) },
+    {
+      ...cfg,
+      linguaDefault: lingua,
+      vfDescrizioneDefault: t.descrizione.trim(),
+      testoEsenzione: t.esenzione.trim(),
+      noteDefault: t.note.trim(),
+      piePagina: t.piePagina.trim(),
+    },
+  ];
+}
+
+// «Fattura AVA-Arte-Vita_F2026110_it.pdf», «Invoice …_F2026110_en.pdf»
+export const nomeFileCortesia = (
+  f: Pick<FatturaDettaglio, "id" | "numero" | "tipoFattura" | "cliente">,
+  lingua: LinguaCortesia,
+) => {
+  const L = T[lingua];
+  const titolo = f.tipoFattura && f.tipoFattura !== "F1" ? L.rettificativa : L.titolo;
+  return nomeFileDocumento(titoloFile(titolo), f.cliente?.nome, `${f.numero ?? f.id}_${lingua}`);
+};
+
+export async function scaricaCopiaCortesia(
+  f: FatturaDettaglio,
+  cfg: ImpostazioniFatture,
+  lingua: LinguaCortesia,
+  t: TestiCortesia,
+) {
+  const [fc, cfgc] = copiaCortesia(f, cfg, lingua, t);
+  (await creaFatturaPDF(fc, cfgc, { cortesia: true })).save(nomeFileCortesia(f, lingua));
+}
+
 // ── Azioni pronte per i bottoni (lista e pannello) ───────────────────────
-async function caricaFatturaECfg(id: number): Promise<[FatturaDettaglio, ImpostazioniFatture]> {
+export async function caricaFatturaECfg(id: number): Promise<[FatturaDettaglio, ImpostazioniFatture]> {
   const [f, cfg] = await Promise.all([
     fetch(`/api/fatture/${id}`).then((r) => {
       if (!r.ok) throw new Error("Fattura non trovata");

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Plus, X } from "lucide-react";
+import { Languages, Plus, X } from "lucide-react";
 import { fmt, MESI } from "@/lib/constants";
 import {
   type Fattura,
@@ -13,11 +13,15 @@ import {
 } from "@/lib/fatture";
 import type { ImpostazioniFatture } from "@/lib/impostazioni";
 import ClienteSelect from "@/components/crm/ClienteSelect";
+import { type LinguaTesti, NOME_LINGUA, traduciTesti } from "@/lib/traduci";
 
 // Form unico della fattura: Nuova, Modifica e Duplica (nuova precompilata
 // con i dati di un'altra). Usato dalla lista e dal pannello della fattura.
 // Una fattura nuova si salva come bozza oppure si emette: con VeriFactu
 // acceso l'emissione assegna il numero e manda il registro all'AEAT.
+// La fattura emessa è nella lingua del PDF (spagnolo): le righe si traducono
+// col bottone «Traduci», e all'emissione, se non sono state tradotte dopo
+// l'ultima modifica, si traducono prima e si mostrano da controllare.
 
 type TipoIva = "igic_exenta" | "igic7";
 const TIPO_IVA_OPTIONS: { value: TipoIva; label: string }[] = [
@@ -139,6 +143,13 @@ export default function FatturaFormModal({
   const [saving, setSaving] = useState(false);
   const [errori, setErrori] = useState<string[]>([]);
   const vfAttivo = !!cfg && cfg.vfModo !== "spento";
+  const lingua: LinguaTesti =
+    cfg?.linguaDefault === "es" || cfg?.linguaDefault === "en" ? cfg.linguaDefault : "it";
+  const [traduzione, setTraduzione] = useState<"no" | "in_corso" | "fatta" | "uguali" | "errore">("no");
+  // Descrizione e righe come sono uscite dall'ultima traduzione (o dall'ultimo
+  // «emetti comunque» dopo un errore): se non cambiano non si ritraduce
+  const [firmaTradotta, setFirmaTradotta] = useState<string | null>(null);
+  const [avviso, setAvviso] = useState<string | null>(null);
 
   useEffect(() => {
     if (senzaClienti)
@@ -235,8 +246,9 @@ export default function FatturaFormModal({
   };
 
   const esegui = async (azione: "salva" | "bozza" | "emetti") => {
-    if (saving) return;
+    if (saving || traducendo) return;
     setErrori([]);
+    setAvviso(null);
     if (!sub && azione !== "bozza") return setErrori(["Scrivi almeno una riga con il suo prezzo."]);
     setSaving(true);
     try {
@@ -244,6 +256,26 @@ export default function FatturaFormModal({
         const f = await salva(azione === "bozza" || bozza);
         if (f) onSaved(f);
         return;
+      }
+      // Prima di emettere: testi nella lingua della fattura. Se la traduzione
+      // cambia qualcosa ci si ferma per controllare; se non riesce, il clic
+      // successivo emette così com'è.
+      if (puoTradurre && firma() !== firmaTradotta) {
+        const esito = await traduci();
+        const tasto = vfAttivo ? "Emetti e invia" : "Emetti";
+        if (esito === "cambiate") {
+          setAvviso(
+            `Ho tradotto le righe in ${NOME_LINGUA[lingua]}: controllale e premi di nuovo «${tasto}».`,
+          );
+          return;
+        }
+        if (esito === "errore") {
+          setFirmaTradotta(firma());
+          setAvviso(
+            `Non sono riuscito a tradurre le righe in ${NOME_LINGUA[lingua]}. Se sono già in ${NOME_LINGUA[lingua]} premi di nuovo «${tasto}», altrimenti correggile a mano.`,
+          );
+          return;
+        }
       }
       // Emetti. Senza VeriFactu una fattura nuova si registra direttamente,
       // con il numero scritto qui; altrimenti si passa dalla bozza.
@@ -266,6 +298,35 @@ export default function FatturaFormModal({
     } finally {
       setSaving(false);
     }
+  };
+
+  // ── Traduzione nella lingua della fattura ──────────────────────────────
+  const puoTradurre = !!cfg && lingua !== "it" && !fiscaliBloccati;
+  const testiDaTradurre = () => [form.descrizione.trim(), ...righe.map((r) => r.descrizione.trim())];
+  const firma = () => JSON.stringify(testiDaTradurre());
+  const traducendo = traduzione === "in_corso";
+
+  const traduci = async (): Promise<"cambiate" | "uguali" | "errore"> => {
+    const testi = testiDaTradurre();
+    setTraduzione("in_corso");
+    const out = await traduciTesti(testi, lingua);
+    if (!out) {
+      setTraduzione("errore");
+      return "errore";
+    }
+    const [descrizione, ...descrizioni] = out;
+    setForm((f) => ({ ...f, descrizione }));
+    setRighe((rs) => rs.map((r, i) => ({ ...r, descrizione: descrizioni[i] ?? r.descrizione })));
+    setFirmaTradotta(JSON.stringify(out));
+    const cambiate = out.some((t, i) => t !== testi[i]);
+    setTraduzione(cambiate ? "fatta" : "uguali");
+    return cambiate ? "cambiate" : "uguali";
+  };
+
+  const traduciOra = async () => {
+    if (traducendo || saving) return;
+    setAvviso(null);
+    await traduci();
   };
 
   const setRiga = (i: number, patch: Partial<Riga>) =>
@@ -390,13 +451,36 @@ export default function FatturaFormModal({
               maxLength={500}
               onChange={(e) => setForm((f) => ({ ...f, descrizione: e.target.value }))}
               placeholder={cfg?.vfDescrizioneDefault || "Es. Servicios de Publicidad"}
-              disabled={fiscaliBloccati}
+              disabled={fiscaliBloccati || traducendo}
               className={inputCls}
             />
           </div>
 
           <div>
-            <label className={labelCls}>Righe *</label>
+            <div className="flex items-baseline justify-between gap-3 mb-1">
+              <label className={`${labelCls} mb-0`}>Righe *</label>
+              {puoTradurre && (
+                <div className="flex items-baseline gap-2 text-[11px]">
+                  {traduzione === "in_corso" && <span className="text-gray-400">Traduzione in corso…</span>}
+                  {traduzione === "fatta" && firma() === firmaTradotta && (
+                    <span className="text-gray-400">Tradotte in automatico: controllale</span>
+                  )}
+                  {traduzione === "uguali" && firma() === firmaTradotta && (
+                    <span className="text-gray-400">Già in {NOME_LINGUA[lingua]}</span>
+                  )}
+                  {traduzione === "errore" && <span className="text-bad">Traduzione non riuscita</span>}
+                  <button
+                    type="button"
+                    onClick={traduciOra}
+                    disabled={traducendo || saving}
+                    className="inline-flex items-center gap-1 font-semibold text-brand hover:underline disabled:opacity-50"
+                    title={`Traduce in ${NOME_LINGUA[lingua]} le righe e la descrizione dell'operazione`}
+                  >
+                    <Languages className="w-3.5 h-3.5" /> Traduci in {NOME_LINGUA[lingua]}
+                  </button>
+                </div>
+              )}
+            </div>
             <div className="space-y-2">
               {righe.map((r, i) => (
                 <div key={i} className="grid grid-cols-[1fr_64px_104px_28px] gap-2 items-center">
@@ -405,7 +489,7 @@ export default function FatturaFormModal({
                     value={r.descrizione}
                     onChange={(e) => setRiga(i, { descrizione: e.target.value })}
                     placeholder="Concetto (es. Gestión de Ads — Octubre 2026)"
-                    disabled={fiscaliBloccati}
+                    disabled={fiscaliBloccati || traducendo}
                     className={inputCls}
                   />
                   <input
@@ -441,7 +525,8 @@ export default function FatturaFormModal({
             {!fiscaliBloccati && (
               <button
                 onClick={() => setRighe((rs) => [...rs, { descrizione: "", quantita: "1", prezzo: "" }])}
-                className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-brand hover:underline"
+                disabled={traducendo}
+                className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-brand hover:underline disabled:opacity-50"
               >
                 <Plus className="w-3.5 h-3.5" /> Aggiungi riga
               </button>
@@ -563,6 +648,10 @@ export default function FatturaFormModal({
           ) : null}
         </div>
 
+        {avviso && (
+          <div className="text-sm text-warn bg-warn/10 border border-warn/30 rounded-lg px-3 py-2">{avviso}</div>
+        )}
+
         {errori.length > 0 && (
           <div className="text-sm text-bad bg-bad/10 border border-bad/30 rounded-lg px-3 py-2 space-y-0.5">
             {errori.map((e, i) => (
@@ -581,12 +670,16 @@ export default function FatturaFormModal({
           </button>
           {bozza ? (
             <>
-              <button onClick={() => esegui("bozza")} disabled={saving} className="btn btn-secondary flex-1">
+              <button
+                onClick={() => esegui("bozza")}
+                disabled={saving || traducendo}
+                className="btn btn-secondary flex-1"
+              >
                 Salva bozza
               </button>
               <button
                 onClick={() => esegui("emetti")}
-                disabled={saving || !cfg}
+                disabled={saving || traducendo || !cfg}
                 className="btn btn-primary flex-1"
                 title={
                   vfAttivo
@@ -594,7 +687,7 @@ export default function FatturaFormModal({
                     : "Registra la fattura con il numero indicato"
                 }
               >
-                {vfAttivo ? "Emetti e invia" : "Emetti"}
+                {traducendo ? "Traduzione…" : vfAttivo ? "Emetti e invia" : "Emetti"}
               </button>
             </>
           ) : (

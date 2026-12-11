@@ -9,6 +9,7 @@ import {
   Ban,
   Calendar,
   Check,
+  ChevronDown,
   CircleCheck,
   Clock,
   Copy,
@@ -43,12 +44,17 @@ import {
 } from "@/lib/fatture";
 import type { ImpostazioniFatture } from "@/lib/impostazioni";
 import {
+  type LinguaCortesia,
   exportFatturaPDF,
   inviaFatturaMail,
+  linguaPdf,
   totaliFattura,
   vociFattura,
 } from "@/lib/fattura-pdf";
+import { NOME_LINGUA } from "@/lib/traduci";
 import FatturaFormModal from "@/components/fatture/FatturaFormModal";
+import CopiaCortesiaModal from "@/components/fatture/CopiaCortesiaModal";
+import RowMenu from "@/components/RowMenu";
 import StatoVf from "@/components/fatture/StatoVf";
 import Spunta from "@/components/Spunta";
 
@@ -68,6 +74,8 @@ export default function FatturaPage() {
   const [f, setF] = useState<FatturaDettaglio | null>(null);
   const [cfg, setCfg] = useState<ImpostazioniFatture | null>(null);
   const [form, setForm] = useState<"modifica" | "duplica" | null>(null);
+  // Copia di cortesia aperta (lingua), solo per le fatture emesse
+  const [cortesia, setCortesia] = useState<LinguaCortesia | null>(null);
   const [rettifica, setRettifica] = useState(false);
   const [busy, setBusy] = useState(false);
   // Invio all'AEAT: quanti registri aspettano, fra quanto si può riprovare
@@ -493,9 +501,53 @@ export default function FatturaPage() {
             <RotateCcw /> Ripristina
           </button>
         )}
-        <button onClick={scaricaPdf} disabled={!cfg} className={bozza ? "btn btn-secondary" : "btn btn-primary"}>
-          <FileDown /> {bozza ? "Anteprima PDF" : "Scarica PDF"}
-        </button>
+        {bozza ? (
+          <button onClick={scaricaPdf} disabled={!cfg} className="btn btn-secondary">
+            <FileDown /> Anteprima PDF
+          </button>
+        ) : (
+          // Emessa: l'originale (quello che fa fede) e le copie di cortesia
+          <RowMenu
+            title="Scarica il PDF della fattura o una copia di cortesia"
+            etichetta={
+              <>
+                <FileDown /> Scarica PDF <ChevronDown />
+              </>
+            }
+            className="btn btn-primary"
+            disabled={!cfg}
+          >
+            {(chiudi) => (
+              <>
+                <button
+                  className="menu-item"
+                  onClick={() => {
+                    chiudi();
+                    scaricaPdf();
+                  }}
+                >
+                  <FileDown /> Originale{cfg ? ` (${NOME_LINGUA[linguaPdf(cfg)]})` : ""}
+                </button>
+                <div className="menu-sep" />
+                {(["it", "en"] as const)
+                  .filter((l) => !cfg || l !== linguaPdf(cfg))
+                  .map((l) => (
+                    <button
+                      key={l}
+                      className="menu-item"
+                      onClick={() => {
+                        chiudi();
+                        setCortesia(l);
+                      }}
+                    >
+                      <FileText /> Copia di cortesia in {NOME_LINGUA[l]}
+                    </button>
+                  ))}
+                <div className="menu-nota">Tradotta e da rivedere prima di scaricarla; fa fede l&apos;originale.</div>
+              </>
+            )}
+          </RowMenu>
+        )}
         <button
           onClick={() => setForm("duplica")}
           className="btn btn-secondary"
@@ -798,6 +850,10 @@ export default function FatturaPage() {
             router.push(`/finance/fatture/${b.id}`);
           }}
         />
+      )}
+
+      {cortesia && (
+        <CopiaCortesiaModal fatturaId={f.id} lingua={cortesia} onClose={() => setCortesia(null)} />
       )}
 
       {form && (

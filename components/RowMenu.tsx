@@ -9,11 +9,19 @@ const LARGHEZZA = 210;
 // è "fixed" e prende le coordinate dal bottone: così non viene tagliato dalla
 // tabella. Per lo stesso motivo si chiude allo scroll.
 // Dentro: elementi con le classi .menu-item / .menu-sep / .menu-nota.
+// Con «etichetta» il bottone è quello indicato (es. «Scarica PDF ▾») invece
+// della freccia, con le classi date in «className».
 export default function RowMenu({
   title = "Azioni",
+  etichetta,
+  className,
+  disabled,
   children,
 }: {
   title?: string;
+  etichetta?: ReactNode;
+  className?: string;
+  disabled?: boolean;
   children: (chiudi: () => void) => ReactNode;
 }) {
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
@@ -61,13 +69,14 @@ export default function RowMenu({
       <button
         ref={btnRef}
         type="button"
-        className="menu-btn"
+        className={etichetta ? className : "menu-btn"}
         onClick={apri}
+        disabled={disabled}
         aria-haspopup="true"
         aria-expanded={!!pos}
         title={title}
       >
-        <ArrowRight />
+        {etichetta ?? <ArrowRight />}
       </button>
       {pos && (
         <div ref={popRef} className="menu-pop" style={{ left: pos.x, top: pos.y }} role="menu">

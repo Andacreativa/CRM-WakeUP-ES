@@ -38,6 +38,7 @@ import {
 import { PageSizeSelect, PageNav } from "@/components/Pagination";
 import ImportFattureModal from "@/components/ImportFattureModal";
 import FatturaFormModal from "@/components/fatture/FatturaFormModal";
+import CopiaCortesiaModal from "@/components/fatture/CopiaCortesiaModal";
 import ProformaFormModal from "@/components/fatture/ProformaFormModal";
 import ProformaLista from "@/components/fatture/ProformaLista";
 import type { Proforma } from "@/lib/proforma";
@@ -56,7 +57,8 @@ import {
   gestitaVf,
   sostituita,
 } from "@/lib/fatture";
-import { scaricaFatturaPDF, inviaFatturaMail } from "@/lib/fattura-pdf";
+import { type LinguaCortesia, scaricaFatturaPDF, inviaFatturaMail } from "@/lib/fattura-pdf";
+import { NOME_LINGUA } from "@/lib/traduci";
 
 interface Cliente {
   id: number;
@@ -168,6 +170,9 @@ export default function FatturePage() {
   // VeriFactu acceso: una fattura emessa senza registro si registra dal menu
   const [vfModo, setVfModo] = useState<string>("spento");
   const vfAttivo = vfModo !== "spento";
+  // Lingua del PDF (Impostazioni): le copie di cortesia sono nelle altre
+  const [linguaOriginale, setLinguaOriginale] = useState<string>("es");
+  const [cortesia, setCortesia] = useState<{ id: number; lingua: LinguaCortesia } | null>(null);
 
   useEffect(() => {
     fetch("/api/impostazioni/fatture")
@@ -175,6 +180,7 @@ export default function FatturePage() {
       .then((c) => {
         if (!c) return;
         setVfModo(String(c.vfModo ?? "spento"));
+        setLinguaOriginale(c.linguaDefault === "es" || c.linguaDefault === "en" ? c.linguaDefault : "it");
         setSmhCfg({
           nome: c.smhNome || "SocialMediaHouse S.R.L.",
           compenso: Number(c.smhCompensoMensile) || 2700,
@@ -955,6 +961,22 @@ export default function FatturePage() {
                           >
                             <FileDown /> Scarica PDF
                           </button>
+                          {f.stato !== "bozza" &&
+                            (["it", "en"] as const)
+                              .filter((l) => l !== linguaOriginale)
+                              .map((l) => (
+                                <button
+                                  key={l}
+                                  className="menu-item"
+                                  title="Copia tradotta da rivedere prima di scaricarla: fa fede l'originale"
+                                  onClick={() => {
+                                    chiudi();
+                                    setCortesia({ id: f.id, lingua: l });
+                                  }}
+                                >
+                                  <FileText /> Copia di cortesia in {NOME_LINGUA[l]}
+                                </button>
+                              ))}
                           <div className="menu-sep" />
                           <Link
                             href={`/finance/fatture/${f.id}`}
@@ -1091,6 +1113,14 @@ export default function FatturePage() {
             setShowProforma(false);
             router.push(`/finance/fatture/proforma/${p.id}`);
           }}
+        />
+      )}
+
+      {cortesia && (
+        <CopiaCortesiaModal
+          fatturaId={cortesia.id}
+          lingua={cortesia.lingua}
+          onClose={() => setCortesia(null)}
         />
       )}
 
