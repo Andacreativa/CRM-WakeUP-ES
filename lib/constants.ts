@@ -196,3 +196,7 @@ export const ANNI = Array.from(
   { length: Math.max(1, ANNO_CORRENTE - ANNO_MIN + 1) },
   (_, i) => ANNO_CORRENTE - i,
 );
+
+// Anni della tendina in alto: anche l'anno prossimo, per vedere già
+// richieste e scadenze future. Il predefinito resta l'anno corrente (ANNI[0]).
+export const ANNI_TOPBAR = [ANNO_CORRENTE + 1, ...ANNI];

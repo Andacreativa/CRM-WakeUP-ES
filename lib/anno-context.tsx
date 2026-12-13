@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useContext, ReactNode } from "react";
-import { ANNI } from "./constants";
+import { ANNI, ANNI_TOPBAR } from "./constants";
 import { useLocalStorageValue, writeLocalStorage } from "./use-local-storage";
 
 interface AnnoCtx {
@@ -21,7 +21,7 @@ export function AnnoProvider({ children }: { children: ReactNode }) {
   // (server) vale l'anno più recente; dopo l'idratazione quello salvato.
   const saved = useLocalStorageValue(LS_KEY);
   const n = saved === null ? NaN : parseInt(saved);
-  const anno = n === 0 || ANNI.includes(n) ? n : ANNI[0];
+  const anno = n === 0 || ANNI_TOPBAR.includes(n) ? n : ANNI[0];
 
   const setAnno = (a: number) => writeLocalStorage(LS_KEY, String(a));
 

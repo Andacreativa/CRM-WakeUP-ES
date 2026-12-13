@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { Building2, Calendar, ChevronRight, LogOut, Menu } from "lucide-react";
-import { ANNI } from "@/lib/constants";
+import { ANNI_TOPBAR } from "@/lib/constants";
 import { IMPOSTAZIONI_FATTURE_DEFAULT } from "@/lib/impostazioni";
 import { useAnno } from "@/lib/anno-context";
 import { resolveNav } from "@/lib/nav";
@@ -72,7 +72,7 @@ export default function Topbar() {
             onChange={(e) => setAnno(parseInt(e.target.value))}
             aria-label="Anno"
           >
-            {ANNI.map((a) => (
+            {ANNI_TOPBAR.map((a) => (
               <option key={a} value={a}>
                 {a}
               </option>

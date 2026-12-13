@@ -1,7 +1,7 @@
 "use client";
 
 import Pills from "@/components/Pills";
-import { ANNI, AZIENDE } from "@/lib/constants";
+import { ANNI_TOPBAR, AZIENDE } from "@/lib/constants";
 
 interface Props {
   anno: number;
@@ -56,7 +56,7 @@ export default function FiltriBar({
           className="sel cursor-pointer"
         >
           {includeAllYears && <option value={0}>Tutti</option>}
-          {ANNI.map((a) => (
+          {ANNI_TOPBAR.map((a) => (
             <option key={a} value={a}>
               {a}
             </option>
