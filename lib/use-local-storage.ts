@@ -41,3 +41,31 @@ export function useLocalStorageValue(key: string): string | null {
     () => null,
   );
 }
+
+// Stessa cosa su sessionStorage: il valore vale solo per la scheda aperta
+// (resta ai ricaricamenti, sparisce chiudendo la scheda o aprendone una nuova).
+
+function readSessionStorage(key: string): string | null {
+  try {
+    return sessionStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+export function writeSessionStorage(key: string, value: string) {
+  try {
+    sessionStorage.setItem(key, value);
+  } catch {
+    /* storage non disponibile */
+  }
+  listeners.forEach((l) => l());
+}
+
+export function useSessionStorageValue(key: string): string | null {
+  return useSyncExternalStore(
+    subscribe,
+    () => readSessionStorage(key),
+    () => null,
+  );
+}
