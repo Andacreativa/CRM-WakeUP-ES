@@ -347,7 +347,10 @@ export async function creaFatturaPDF(
   const { default: jsPDF } = await import("jspdf");
   const { default: autoTable } = await import("jspdf-autotable");
 
-  const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+  // Compresso: senza, il logo PNG e il QR entrano come pixel grezzi (2 MB a
+  // foglio) e fattura + copia di cortesia superano i 4,5 MB che Vercel
+  // accetta per richiesta, quindi l'email non parte
+  const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4", compress: true });
   const W = 210,
     H = 297,
     ML = 15,
@@ -1044,6 +1047,12 @@ export async function statoPosta(): Promise<{ configurata: boolean; mittente: st
     .catch(() => null);
 }
 
+// Quando la risposta non arriva dalla nostra route (che dice sempre il motivo)
+export const erroreInvio = (status: number) =>
+  status === 413
+    ? "Invio non riuscito: i PDF allegati sono troppo pesanti (limite 4,5 MB)"
+    : `Invio non riuscito (errore ${status})`;
+
 export type CopiaDaInviare = { lingua: LinguaCortesia; testi: TestiCortesia };
 
 // Manda la fattura al cliente e la segna come inviata; restituisce la data
@@ -1079,7 +1088,7 @@ export async function spedisciFattura(
       }),
     });
     const j = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(j.error ?? "Invio non riuscito");
+    if (!res.ok) throw new Error(j.error ?? erroreInvio(res.status));
     return String(j.dataInvio);
   }
 

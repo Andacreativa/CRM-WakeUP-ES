@@ -3,7 +3,7 @@ import { compilaTesto, togliInciso, type ImpostazioniFatture } from "./impostazi
 import { linkGmail } from "./utils";
 import { lordo } from "./fatture";
 import { nomeFileProforma, type ProformaDettaglio } from "./proforma";
-import { corpoMessaggio, creaFatturaPDF, datiBonifico, type DatiPdf, type LogoPdf } from "./fattura-pdf";
+import { corpoMessaggio, creaFatturaPDF, datiBonifico, erroreInvio, type DatiPdf, type LogoPdf } from "./fattura-pdf";
 
 // PDF ed email della proforma: lo stesso foglio e lo stesso messaggio della
 // fattura (lib/fattura-pdf.ts), con titolo, numero e dicitura suoi. Niente QR:
@@ -128,7 +128,7 @@ export async function inviaProformaMail(id: number): Promise<string | null> {
       body: JSON.stringify({ pdf }),
     });
     const j = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(j.error ?? "Invio non riuscito");
+    if (!res.ok) throw new Error(j.error ?? erroreInvio(res.status));
     return String(j.dataInvio);
   }
 
